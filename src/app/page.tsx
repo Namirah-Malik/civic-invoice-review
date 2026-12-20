@@ -121,15 +121,24 @@ export default function HomePage() {
             </p>
           </div>
 
-          {state.phase !== "idle" && (
-            <button
-              type="button"
-              onClick={handleReset}
+                  <div className="flex items-center gap-3">
+            <a
+              href="/history"
               className="rounded-lg border border-white/30 bg-white/10 px-4 py-2 text-sm font-semibold text-white transition hover:bg-white/20"
             >
-              Upload another invoice
-            </button>
-          )}
+              View history
+            </a>
+
+            {state.phase !== "idle" && (
+              <button
+                type="button"
+                onClick={handleReset}
+                className="rounded-lg border border-white/30 bg-white/10 px-4 py-2 text-sm font-semibold text-white transition hover:bg-white/20"
+              >
+                Upload another invoice
+              </button>
+            )}
+          </div>
         </div>
       </header>
 

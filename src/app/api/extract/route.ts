@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { findDuplicate, recordInvoice } from "@/lib/duplicateStore";
+import { findDuplicateInHistory, recordInvoiceToHistory } from "@/lib/db/historyStore";
 import {
   extractInvoiceWithGemini,
   GeminiApiError,
@@ -74,7 +75,8 @@ function matchesMagicBytes(buffer: Buffer, mimeType: AllowedMimeType): boolean {
  * POST /api/extract
  * Accepts multipart/form-data with a single "file" field (PDF, JPG, or PNG, <= 4 MB).
  * Extracts structured invoice JSON via Gemini (server-side only), runs deterministic
- * validation + in-memory session duplicate checks, and records the invoice for this session.
+ * validation + duplicate checks (in-memory session store AND persistent Supabase
+ * history), and records the invoice in both stores.
  */
 export async function POST(request: Request) {
   let formData: FormData;
@@ -135,9 +137,40 @@ export async function POST(request: Request) {
     );
 
     const processedAt = new Date().toISOString();
-    const duplicateMatch = findDuplicate(invoice);
+
+    // Check both the fast in-memory (current session) store and the
+    // persistent Supabase history (survives restarts / other sessions).
+    // Either one finding a match is enough to flag it. Skip the Supabase
+    // lookup if the in-memory store already found a match, to save a
+    // round-trip.
+    const inMemoryMatch = findDuplicate(invoice);
+    const historyMatch = inMemoryMatch
+      ? null
+      : await findDuplicateInHistory({
+          vendor: invoice.vendor,
+          invoiceNumber: invoice.invoiceNumber,
+          invoiceDate: invoice.invoiceDate,
+          total: invoice.total,
+        });
+    const duplicateMatch = inMemoryMatch ?? historyMatch;
+
     const review = validateInvoice(invoice, duplicateMatch);
+
     recordInvoice(invoice, processedAt, uploaded.name);
+    // Best-effort: failures here are caught and logged internally in
+    // historyStore.ts and never throw, so a Supabase outage or missing
+    // DATABASE_URL cannot break the core extraction/validation response.
+    // Persistent history is additive, not a dependency of the main flow.
+    await recordInvoiceToHistory({
+      vendor: invoice.vendor,
+      invoiceNumber: invoice.invoiceNumber,
+      invoiceDate: invoice.invoiceDate,
+      total: invoice.total,
+      currency: invoice.currency,
+      overallStatus: review.overallStatus,
+      flags: review.flags ?? [],
+      fileName: uploaded.name,
+    });
 
     const payload: ExtractApiSuccessResponse = {
       invoice,
