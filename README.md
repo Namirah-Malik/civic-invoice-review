@@ -1,4 +1,4 @@
-# Civic Invoice Review: [Namirah Muskaan Malik]
+# Civic Invoice Review: Namirah  Muskaan Malik
 
 ## The problem, in my words
 
@@ -16,11 +16,12 @@ Questions I'd ask, in priority order, with why each matters:
 
 1. **What invoice formats actually arrive — PDF, scanned paper, email body text? Any non-English invoices?** This decides whether OCR quality and multi-language prompts are in scope at all. I assumed English, typed or scanned PDF/JPG/PNG only.
 2. **Is there an existing approved-vendor list to match against, or does every invoice get treated as a cold submission?** A vendor master list would let the tool flag "unknown vendor" as its own risk signal, not just arithmetic. I assumed no vendor list is available yet.
-3. **How is duplicate payment currently prevented, if at all?** This directly shapes how much weight to put on my duplicate-detection logic, and whether it needs to integrate with an existing system of record. I assumed there is no automated check today (consistent with the double-payment incident in the brief), so even a basic, imperfect check is a net improvement — but I was explicit that my check is session-only and not a replacement for a real system of record.
+3. **How is duplicate payment currently prevented, if at all?** This directly shapes how much weight to put on my duplicate-detection logic, and whether it needs to integrate with an existing system of record. I assumed there is no automated check today (consistent with the double-payment incident in the brief), so even a basic, imperfect check is a net improvement.
 4. **What counts as "safe to approve" today — is there a tolerance for rounding, or does it need to match to the cent?** I assumed a small tolerance (±£0.05) is reasonable for arithmetic checks, matching floating-point/rounding noise rather than real errors.
 5. **Can invoice data be sent to a third-party AI API (Google Gemini), or is there a data residency/privacy constraint for a public-sector body?** This is a real production blocker I can't resolve myself. I assumed, for this prototype only, that synthetic test data may be sent to Gemini's API, and I explicitly never processed real council invoices.
-6. **Does the output need to feed into an existing payment system (API, export format, CSV), or is this a standalone checking step for now?** I assumed standalone — no integration — since nothing in the brief described an existing system to integrate with.
-7. **What's the expected volume and concurrency?** This affects whether a 1-3 second extraction time (my current benchmark) is fast enough, and whether a free-tier API and in-memory duplicate store could realistically survive production load. I assumed low volume for this prototype and flagged scaling as future work.
+6. **Does the output need to feed into an existing payment system, or is this a standalone checking step for now?** I assumed standalone — no integration — since nothing in the brief described an existing system to integrate with.
+7. **What's the expected volume and concurrency?** This affects whether extraction time is fast enough, and whether a free-tier API and free-tier database could realistically survive production load. I assumed low volume for this prototype and flagged scaling as future work.
+8. **If invoice history is retained (see "What I built" below), how long should it be kept, and does storing even summary-level vendor/amount data long-term raise its own retention or privacy obligations for a public-sector body?** I added a basic history feature beyond the original brief because it seemed like an obvious real-world need, but I don't have a real answer to data retention policy, so I built it as a clearly-labeled prototype feature with no access control yet, rather than guessing at a retention period.
 
 ## Assumptions I made
 
@@ -29,8 +30,8 @@ Questions I'd ask, in priority order, with why each matters:
 - No vendor master list — every vendor is treated as unverified.
 - Arithmetic tolerance of ±£0.05 (or equivalent in other currencies) to allow for rounding, not real discrepancies.
 - Missing tax is treated as £0 for arithmetic checks, rather than failing validation outright.
-- Duplicate detection is a heuristic, session-only safety net, not a system of record. It matches on (a) normalized vendor + invoice number, or (b) vendor + total + invoice date as a fallback when the invoice number is missing or unreadable.
-- No authentication, no database, no payment system integration — intentionally out of scope for a prototype.
+- Duplicate detection is a heuristic safety net, not a legal system of record. It matches on (a) normalized vendor + invoice number, or (b) vendor + total + invoice date as a fallback when the invoice number is missing or unreadable.
+- No authentication, no payment system integration — intentionally out of scope for a prototype.
 - Only synthetic, self-generated test invoices were used. No real council data was ever processed.
 - Free-tier hosting and APIs only, as required by the brief.
 
@@ -38,7 +39,9 @@ Questions I'd ask, in priority order, with why each matters:
 
 A single-page Next.js (App Router, TypeScript) app. A clerk uploads a PDF/JPG/PNG invoice, the server sends it to Google's Gemini API for structured extraction, deterministic validation logic checks the result, and the UI shows the original document side-by-side with the extracted fields, each clearly marked OK / Needs review / Possible duplicate / Could not extract.
 
-**Stack:** Next.js + TypeScript + Tailwind CSS, Google Gemini API (`gemini-3.5-flash-lite`) for extraction, in-memory duplicate tracking, deployed on Vercel's free Hobby tier.
+Beyond the original brief, I also added a **persistent invoice history** feature: every processed invoice is recorded to a small Supabase (Postgres) table, viewable read-only at `/history`. This serves two purposes — it lets a clerk look back at what's already been processed, and it makes duplicate detection survive a server restart, which the original in-memory-only approach could not do. This is additive: if Supabase isn't configured, the core extraction/validation/review flow still works exactly as before, falling back to in-memory-only duplicate detection for the current session.
+
+**Stack:** Next.js + TypeScript + Tailwind CSS, Google Gemini API (`gemini-3.5-flash-lite`) for extraction, Drizzle ORM + Supabase (Postgres) for persistent history, in-memory tracking as a same-session fallback, deployed on Vercel's free Hobby tier.
 
 ### Setup
 
@@ -49,7 +52,7 @@ npm install
 cp .env.example .env.local
 ```
 
-Then get a free Gemini API key:
+Get a free Gemini API key:
 1. Go to https://aistudio.google.com/api-keys
 2. Sign in with a Google account
 3. Click "Create API key" (no credit card required for the free tier)
@@ -60,6 +63,29 @@ Run it locally:
 npm run dev
 ```
 Open http://localhost:3000.
+
+### Supabase setup (for persistent history — optional but recommended)
+
+1. Create a free project at https://supabase.com
+2. In the Supabase dashboard, go to **SQL Editor** → New query, and run:
+   ```sql
+   create table if not exists processed_invoices (
+     id serial primary key,
+     vendor text,
+     invoice_number text,
+     invoice_date text,
+     total numeric(12,2),
+     currency text,
+     overall_status text not null,
+     flags jsonb default '[]'::jsonb,
+     file_name text,
+     processed_at timestamptz not null default now()
+   );
+   ```
+3. Get your connection string: project dashboard → **Connect** button → **ORM → Drizzle** → **.env** tab → copy the string (it uses the Transaction pooler, required for serverless hosting like Vercel — host will contain `pooler.supabase.com`, port `6543`)
+4. Add it to `.env.local` as `DATABASE_URL=your_connection_string_here`
+
+If `DATABASE_URL` is not configured, the app still works fully — it falls back to in-memory-only duplicate detection for the current session, and the `/history` page shows a clear message rather than failing.
 
 ### Why gemini-3.5-flash-lite
 
@@ -88,10 +114,11 @@ I generated 5 synthetic test invoices (no real council data was used) covering t
 4. **04-messy.pdf** — same content as the clean invoice, but with a diagonal translucent "SCAN COPY" watermark, a stamp, and random clutter lines simulating a poor scan. Expected and got: correct extraction despite the visual noise, plus a correct "Possible duplicate" flag (it shares the vendor and invoice number with 01-clean.pdf).
 5. **05-duplicate-of-01.pdf** — identical vendor and invoice number to 01-clean.pdf. Expected and got: correctly flagged "Possible duplicate," referencing which earlier invoice it matched.
 
-I verified this at three levels:
+I verified this at four levels:
 - **Scripted, end-to-end**: `npm run generate-test-invoices` creates all 5 PDFs; `npm run test-extract` sends each through the real API route and prints a pass/fail-style summary table with HTTP status, timing, and the overall verdict for each.
 - **Unit-level**: standalone assertions against the validation and duplicate-matching logic directly (11 cases, including rounding tolerance at the ±0.03/±0.08 boundary, missing-tax handling, missing-subtotal fallback math, and both duplicate-match strategies).
-- **Manual, end-to-end in the browser**: uploaded each of the 5 test invoices through the actual UI at `localhost:3000` and visually confirmed the banner, per-field badges, and arithmetic breakdown matched what the source document actually said.
+- **Manual, end-to-end in the browser**: uploaded test invoices through the actual UI at `localhost:3000` and visually confirmed the banner, per-field badges, and arithmetic breakdown matched what the source document actually said.
+- **Persistence test**: after wiring up Supabase, I uploaded an invoice, confirmed it appeared on `/history`, fully restarted the dev server (killing the in-memory store), and confirmed the record was still visible on `/history` — proving it survives a restart, unlike the original in-memory-only approach. I then uploaded a duplicate of that invoice in the fresh session and confirmed it was still correctly flagged as a possible duplicate, sourced from persistent history rather than the (now-empty) in-memory store.
 
 What the tool got wrong, honestly: nothing in this test set — all 5 cases extracted and flagged correctly. That's a good sign for this narrow set, but 5 invoices is not a representative sample of what a real council would see (handwriting, multi-page invoices, non-English text, severely degraded scans, unusual layouts). I'd treat "5/5 on synthetic tests" as encouraging, not as proof the tool is production-ready.
 
@@ -99,16 +126,17 @@ What the tool got wrong, honestly: nothing in this test set — all 5 cases extr
 
 I used two AI tools in combination, and I'm responsible for every line submitted:
 
-- **Claude** — used for planning: deciding the scope, drafting the staged build plan, writing the prompts given to the coding agent, reviewing its output at each stage before approving the next one, and verifying real-world facts (e.g. confirming `gemini-2.0-flash` had been deprecated and finding its replacement, rather than trusting either AI's memory).
-- **Google Antigravity** (an agentic coding IDE, using a Gemini-based coding model) — used to write the actual code, staged deliberately: scaffold → extraction route → validation/duplicate logic → UI → README, with a manual test checkpoint after each stage rather than one large ungated build. When its coding-agent quota was exhausted near the end of the build, I finished the README and deployment steps manually rather than waiting.
+- **Claude** — used for planning: deciding the scope, drafting the staged build plan, writing the prompts given to the coding agent, reviewing its output at each stage before approving the next one, verifying real-world facts (e.g. confirming `gemini-2.0-flash` had been deprecated and finding its replacement, and confirming the correct Supabase pooler connection string format from official docs rather than guessing), and directly writing code myself for the Supabase/history feature once the coding agent's free quota was exhausted.
+- **Google Antigravity** (an agentic coding IDE, using a Gemini-based coding model) — used to write the core extraction/validation/UI code, staged deliberately: scaffold → extraction route → validation/duplicate logic → UI → README, with a manual test checkpoint after each stage rather than one large ungated build.
 
-I reviewed and tested every stage myself before moving to the next, including running the actual test scripts and manually uploading real test files through the browser UI — I did not simply accept the agent's claims that something worked.
+I reviewed and tested every stage myself before moving to the next, including running the actual test scripts and manually uploading real test files through the browser UI — I did not simply accept any AI tool's claims that something worked. When debugging the Supabase connection (a wrong hostname, then a stale password, then an incorrect domain suffix), I verified the correct connection string format against Supabase's own documentation rather than guessing or trusting assumed syntax.
 
 ## What I'd do next with more time
 
-- Replace the in-memory duplicate store with a small persistent database (e.g. free-tier Postgres), so duplicate detection survives a server restart and works across serverless instances — this is the most important gap relative to the brief's own duplicate-payment example.
+- Add authentication to the `/history` page before this could be used by real council staff — it currently has no access control, which is acceptable for a local prototype but not for any real deployment.
+- Add pagination to the history list if invoice volume grows beyond what comfortably fits on one page.
 - Test against a much larger and more varied set of real-world-style invoices (handwriting, multi-page, non-English, heavily degraded scans) rather than 5 synthetic ones.
 - Add a vendor master list check, if the council can provide one, to flag unknown vendors as an additional risk signal.
-- Load-test extraction latency and the free-tier API's rate limits under realistic weekly invoice volume, since I only tested 5 requests at a time with an artificial delay between them.
-- Add an audit trail (who reviewed which invoice, when, and what they decided) if this were to move beyond a prototype, since accountability matters as much as extraction accuracy for a payments-adjacent tool.
+- Load-test extraction latency and the free-tier API's and database's rate limits under realistic weekly invoice volume.
+- Ask the council about data retention policy before treating the history feature as anything beyond a local prototype convenience — storing even summary-level invoice data long-term may have its own retention and privacy implications for a public-sector body that I'm not positioned to decide unilaterally.
 

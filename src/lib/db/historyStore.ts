@@ -1,6 +1,7 @@
 import { db } from "./client";
 import { processedInvoices, type ProcessedInvoiceRow } from "./schema";
 import { eq, and, desc } from "drizzle-orm";
+import type { DuplicateMatch, ReviewFlag } from "@/lib/types";
 
 /**
  * Record a processed invoice into persistent history.
@@ -17,7 +18,7 @@ export async function recordInvoiceToHistory(data: {
   total: number | null;
   currency: string | null;
   overallStatus: string;
-  flags: string[];
+  flags: ReviewFlag[];
   fileName: string;
 }): Promise<void> {
   if (!db) return; // DB not configured — skip silently, already warned at startup
@@ -29,7 +30,8 @@ export async function recordInvoiceToHistory(data: {
       total: data.total !== null ? data.total.toFixed(2) : null,
       currency: data.currency,
       overallStatus: data.overallStatus,
-      flags: data.flags,
+      // Stored as jsonb — can hold the full ReviewFlag objects, not just strings.
+      flags: data.flags as unknown as string[],
       fileName: data.fileName,
     });
   } catch (err) {
@@ -43,15 +45,15 @@ export async function recordInvoiceToHistory(data: {
  * strategies as the in-memory duplicateStore:
  *   1. normalized vendor + invoice number
  *   2. vendor + total + invoice date (fallback when invoice number missing)
- * Returns the matched row's file name and match type, or null if no match
- * or if the database is unavailable.
+ * Returns a full DuplicateMatch (same shape the in-memory store produces),
+ * or null if no match or the database is unavailable.
  */
 export async function findDuplicateInHistory(data: {
   vendor: string | null;
   invoiceNumber: string | null;
   invoiceDate: string | null;
   total: number | null;
-}): Promise<{ matchedFileName: string | null; matchType: "vendor_and_number" | "vendor_total_date" } | null> {
+}): Promise<DuplicateMatch | null> {
   if (!db) return null;
   try {
     if (data.vendor && data.invoiceNumber) {
@@ -67,7 +69,7 @@ export async function findDuplicateInHistory(data: {
         .orderBy(desc(processedInvoices.processedAt))
         .limit(1);
       if (rows.length > 0) {
-        return { matchedFileName: rows[0].fileName, matchType: "vendor_and_number" };
+        return toDuplicateMatch(rows[0], "vendor_and_number");
       }
     }
 
@@ -85,7 +87,7 @@ export async function findDuplicateInHistory(data: {
         .orderBy(desc(processedInvoices.processedAt))
         .limit(1);
       if (rows.length > 0) {
-        return { matchedFileName: rows[0].fileName, matchType: "vendor_total_date" };
+        return toDuplicateMatch(rows[0], "vendor_total_date");
       }
     }
 
@@ -94,6 +96,27 @@ export async function findDuplicateInHistory(data: {
     console.error("[historyStore] Failed to query Supabase for duplicates:", err);
     return null; // fail open — in-memory check still runs independently
   }
+}
+
+/**
+ * Build a full DuplicateMatch object (matching the in-memory store's shape)
+ * from a matched database row.
+ */
+function toDuplicateMatch(
+  row: ProcessedInvoiceRow,
+  matchType: "vendor_and_number" | "vendor_total_date"
+): DuplicateMatch {
+  return {
+    matchType,
+    vendor: row.vendor ?? "",
+    invoiceNumber: row.invoiceNumber,
+    total: row.total !== null ? Number(row.total) : null,
+    invoiceDate: row.invoiceDate,
+    matchedAt: row.processedAt instanceof Date
+      ? row.processedAt.toISOString()
+      : String(row.processedAt),
+    matchedFileName: row.fileName ?? undefined,
+  } as DuplicateMatch;
 }
 
 /** List processed invoices, newest first, for the /history page. */
