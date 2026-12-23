@@ -140,3 +140,5 @@ I reviewed and tested every stage myself before moving to the next, including ru
 - Load-test extraction latency and the free-tier API's and database's rate limits under realistic weekly invoice volume.
 - Ask the council about data retention policy before treating the history feature as anything beyond a local prototype convenience — storing even summary-level invoice data long-term may have its own retention and privacy implications for a public-sector body that I'm not positioned to decide unilaterally.
 
+# prompts pdf
+https://drive.google.com/file/d/1TnL8i2BdhpgS1eIu4vqCRDCx08HP4eEv/view?usp=sharing
